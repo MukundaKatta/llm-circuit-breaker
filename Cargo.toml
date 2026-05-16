@@ -1,0 +1,20 @@
+[package]
+name = "llm-circuit-breaker"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.74"
+description = "Tiny circuit breaker for LLM API calls. Opens after N consecutive failures, half-opens to probe after a reset window, closes on success. Thread-safe, no async runtime lock-in."
+authors = ["Mukunda Rao Katta <mukunda.vjcs6@gmail.com>"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/MukundaKatta/llm-circuit-breaker"
+homepage = "https://github.com/MukundaKatta/llm-circuit-breaker"
+documentation = "https://docs.rs/llm-circuit-breaker"
+readme = "README.md"
+keywords = ["llm", "circuit-breaker", "resilience", "retry", "ai"]
+categories = ["asynchronous", "network-programming"]
+exclude = [".github/*", "target/*"]
+
+[dependencies]
+thiserror = "2"
+
+[dev-dependencies]
