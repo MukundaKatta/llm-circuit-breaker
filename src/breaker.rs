@@ -22,6 +22,10 @@ struct Inner {
     failures: u32,
     state: BreakerState,
     opened_at: Option<Instant>,
+    /// True while a HalfOpen probe call is running outside the lock.
+    /// Concurrent callers are short-circuited so only one probe is in
+    /// flight at a time.
+    probe_in_flight: bool,
 }
 
 /// Thread-safe circuit breaker.
@@ -43,6 +47,7 @@ impl CircuitBreaker {
                 failures: 0,
                 state: BreakerState::Closed,
                 opened_at: None,
+                probe_in_flight: false,
             }),
         }
     }
@@ -61,6 +66,7 @@ impl CircuitBreaker {
         inner.state = BreakerState::Closed;
         inner.failures = 0;
         inner.opened_at = None;
+        inner.probe_in_flight = false;
     }
 
     /// Run `op` under the breaker.
@@ -79,24 +85,37 @@ impl CircuitBreaker {
     where
         F: FnOnce() -> Result<T, E>,
     {
-        // step 1: take a snapshot decision under the lock
-        let admit = {
+        // step 1: take a snapshot decision under the lock. Track whether
+        // this call is the single HalfOpen probe so we can release the
+        // slot afterwards.
+        let is_probe = {
             let mut inner = self.inner.lock().expect("breaker lock poisoned");
             self.maybe_half_open(&mut inner);
             match inner.state {
-                BreakerState::Open => false,
-                BreakerState::HalfOpen | BreakerState::Closed => true,
+                BreakerState::Open => return Err(BreakerError::Open),
+                BreakerState::HalfOpen => {
+                    // Only one probe may run at a time. If another probe
+                    // is already in flight, short-circuit this caller.
+                    if inner.probe_in_flight {
+                        return Err(BreakerError::Open);
+                    }
+                    inner.probe_in_flight = true;
+                    true
+                }
+                BreakerState::Closed => false,
             }
         };
-        if !admit {
-            return Err(BreakerError::Open);
-        }
 
         // step 2: run the call OUTSIDE the lock
         let result = op();
 
         // step 3: update state based on the outcome
         let mut inner = self.inner.lock().expect("breaker lock poisoned");
+        if is_probe {
+            // This probe has resolved; release the slot regardless of
+            // outcome so future probes (or a manual reset) can proceed.
+            inner.probe_in_flight = false;
+        }
         match &result {
             Ok(_) => {
                 // success in any state -> close
@@ -107,9 +126,7 @@ impl CircuitBreaker {
             Err(e) => {
                 if should_count(e) {
                     inner.failures += 1;
-                    if inner.state == BreakerState::HalfOpen
-                        || inner.failures >= self.config.failure_threshold
-                    {
+                    if is_probe || inner.failures >= self.config.failure_threshold {
                         inner.state = BreakerState::Open;
                         inner.opened_at = Some(Instant::now());
                     }
